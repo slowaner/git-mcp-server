@@ -18,24 +18,42 @@ the legacy unrestricted operator filesystem ceiling; configure roots to limit it
 
 ## Execution and discovery
 
-The default restricted execution profile fails before repository filesystem work
-because no verified OS containment backend ships. It does not fall back to
-trusted execution. The explicit trusted profile still applies canonical grants,
-but requires operator-trusted repositories and writers. Realpath, inode pins and
-no-follow opens do not make attacker-controlled rename races safe. Windows
-reparse-point confinement and hostile same-UID writers are unsupported. A caller
-requiring those guarantees must use an enforceable isolation boundary; this
-server does not provision one.
+On macOS and Linux, native Git runs with the operator's OS permissions and
+requires trusted repositories and writers. The process supervisor provides no
+filesystem sandbox. Git reopens config files by name. Preventing an untrusted
+writer from redirecting an open after validation requires external OS isolation
+that enforces the request's roots, or an immutable configuration and directory
+hierarchy for the duration of the operation.
 
 Discovery stops at granted roots. Normal, bare and linked repositories are
 supported when all backing paths stay in the grant, including Git/common dirs,
 worktrees, index and object alternates. Metadata symlinks, linked index files,
-local repository config includes, HTTP object alternates and ambiguous local
+HTTP object alternates and ambiguous local
 path/config grammar are rejected before native Git can consult them. Discovery
 uses at most 100,000 metadata entries and 1 MiB per metadata/config file. Ordinary
 metadata is strict UTF-8; literal BOM and U+FFFD bytes in authority values are
 preserved. One initial Git config syntax BOM is supported. Pointer records permit
 one line ending without Unicode whitespace normalization.
+
+Local `[include]` sections accept a literal `path = filename`. Discovery checks
+each target against the request's roots and reads it as single-link regular
+UTF-8 metadata. Relative paths start in the containing config's directory at
+every level. This also applies to dormant linked-worktree configs found while
+scanning the shared Git directory. Missing includes fail discovery.
+
+Each discovery permits eight nested include edges, 256 config file visits and
+4 MiB of config bytes in total, with the existing 1 MiB cap per file. The
+selected root configs are reused during inventory. Repeated includes count on
+each visit and take effect at their position in the file. A device/inode pair
+already on the active chain is a cycle. Local conditional includes, quoting,
+escapes, interpolation, continued lines and inline comments on include paths
+are unsupported. Leading `../` components are allowed within the grant.
+Backtracking after a named component is rejected to avoid silently skipping a
+link or missing directory during normalization.
+
+The gate checks local config file identities and versions between native reads
+and before authorizing the operation. A change invalidates the check. These
+observations cannot pin the path during Git's subsequent open.
 
 After this local gate, fixed read-only native config introspection uses the same
 controlled executor, environment, includes, request byte budget, deadline and

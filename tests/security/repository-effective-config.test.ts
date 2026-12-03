@@ -5,10 +5,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
+  appendFileSync,
+  chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -18,6 +22,8 @@ import {
   parseEffectiveGitConfig,
   resolveEffectiveRepository,
 } from '@/services/git/core/repository-effective-config.js';
+import { discoverRepository } from '@/services/git/core/repository-discovery.js';
+import { authorizeGitCommand } from '@/services/git/core/repository-command-gate.js';
 import { rewriteRemoteUrl } from '@/services/git/core/repository-remotes.js';
 
 describe('effective repository configuration', () => {
@@ -116,7 +122,214 @@ describe('effective repository configuration', () => {
     );
   });
 
-  it('rejects local includes and unsafe metadata before config Git is invoked', async () => {
+  it('resolves nested paths from each parent and preserves native include order', async () => {
+    const admin = path.join(repo, '.git');
+    const remote = (name: string) =>
+      `[remote "origin"]\n url = https://example.test/${name}\n`;
+    for (const name of ['left', 'right']) {
+      mkdirSync(path.join(admin, name));
+      writeFileSync(
+        path.join(admin, name, 'branch'),
+        remote(name) + '[include]\n path = ../shared  config\n',
+      );
+    }
+    writeFileSync(path.join(admin, 'shared  config'), remote('shared'));
+    appendFileSync(
+      path.join(admin, 'config'),
+      '[include]\n path = left/branch\n path = right/branch\n' +
+        remote('last') +
+        `[core]\n worktree = ${repo}\n`,
+    );
+    appendFileSync(
+      path.join(admin, 'shared  config'),
+      '[core]\n worktree = ..\n',
+    );
+    const expected = ['left', 'shared', 'right', 'shared', 'last'].map(
+      (name) => `https://example.test/${name}`,
+    );
+    const local = discoverRepository(policy, repo);
+    const effective = await resolveEffectiveRepository(
+      policy,
+      repo,
+      readConfig,
+    );
+    expect(local.config.get('remote.origin.url')).toEqual(expected);
+    expect(effective.config.get('remote.origin.url')).toEqual(expected);
+    expect(git(repo, 'config', '--get', 'core.worktree').trimEnd()).toBe(repo);
+    expect(local.config.get('core.worktree')?.at(-1)).toBe(repo);
+    expect(effective.worktree).toBe(policy.resolve(repo).path);
+  });
+
+  it.each(['direct', 'indirect', 'depth', 'visits', 'bytes'] as const)(
+    'rejects the %s graph before native config reads',
+    async (kind) => {
+      const admin = path.join(repo, '.git');
+      const include = (name: string) => `[include]\n path = ${name}\n`;
+      let expected: string;
+      switch (kind) {
+        case 'direct':
+          appendFileSync(path.join(admin, 'config'), include('config'));
+          expected = 'cycle';
+          break;
+        case 'indirect':
+          appendFileSync(path.join(admin, 'config'), include('a'));
+          writeFileSync(path.join(admin, 'a'), include('b'));
+          writeFileSync(path.join(admin, 'b'), include('a'));
+          expected = 'cycle';
+          break;
+        case 'depth':
+          appendFileSync(path.join(admin, 'config'), include('1'));
+          for (let i = 1; i <= 8; i++)
+            writeFileSync(path.join(admin, String(i)), include(String(i + 1)));
+          writeFileSync(path.join(admin, '9'), '');
+          expected = 'depth limit';
+          break;
+        case 'visits':
+          appendFileSync(
+            path.join(admin, 'config'),
+            include('empty').repeat(256),
+          );
+          writeFileSync(path.join(admin, 'empty'), '');
+          expected = 'visit limit';
+          break;
+        case 'bytes':
+          appendFileSync(
+            path.join(admin, 'config'),
+            include('large').repeat(4),
+          );
+          writeFileSync(path.join(admin, 'large'), '#'.repeat(1024 * 1024));
+          expected = 'byte limit';
+          break;
+      }
+      await expect(
+        resolveEffectiveRepository(policy, repo, readConfig),
+      ).rejects.toThrow(expected);
+      expect(reads).toBe(0);
+    },
+  );
+
+  it.each([
+    'missing',
+    'directory',
+    'symlink',
+    'hardlink',
+    'utf8',
+    'grant',
+  ] as const)(
+    'applies the metadata policy to a nested %s target before native reads',
+    async (kind) => {
+      const target = path.join(root, 'target');
+      let requestPolicy = policy;
+      switch (kind) {
+        case 'directory':
+          mkdirSync(target);
+          break;
+        case 'symlink':
+          symlinkSync(path.join(outside, 'sentinel'), target);
+          break;
+        case 'hardlink':
+          linkSync(path.join(outside, 'sentinel'), target);
+          break;
+        case 'utf8':
+          writeFileSync(target, Buffer.from([0xff]));
+          break;
+        case 'grant':
+          writeFileSync(target, '');
+          requestPolicy = policy.restrict([repo]);
+          break;
+      }
+      appendFileSync(
+        path.join(repo, '.git/config'),
+        '[include]\n path = intermediate\n',
+      );
+      writeFileSync(
+        path.join(repo, '.git/intermediate'),
+        `[include]\n path = ${target}\n`,
+      );
+      await expect(
+        resolveEffectiveRepository(requestPolicy, repo, readConfig),
+      ).rejects.toThrow(/denied/i);
+      expect(reads).toBe(0);
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'rejects an unreadable include before native reads',
+    async () => {
+      const target = path.join(root, 'private');
+      writeFileSync(target, '[user]\n name = Fixture\n');
+      chmodSync(target, 0);
+      appendFileSync(
+        path.join(repo, '.git/config'),
+        `[include]\n path = ${target}\n`,
+      );
+      await expect(
+        resolveEffectiveRepository(policy, repo, readConfig),
+      ).rejects.toThrow('unreadable');
+      expect(reads).toBe(0);
+    },
+  );
+
+  it.each([
+    '[includeIf "gitdir:unused"]\n path = config',
+    '[includeIf.unused]\n path = config',
+    '[include]\n path = ~/config',
+    '[include]\n path = C:/config',
+    '[include]\n path = %(prefix)/config',
+    '[include]\n path = "quoted"',
+    '[include]\n path = missing/../config',
+    '[include]\n path = file # comment',
+    '[user]\n name = continued\\\n[include]\n path = config',
+  ])(
+    'rejects unsupported config syntax before native reads (%#)',
+    async (contents) => {
+      appendFileSync(path.join(repo, '.git/config'), contents);
+      await expect(
+        resolveEffectiveRepository(policy, repo, readConfig),
+      ).rejects.toThrow(/denied/i);
+      expect(reads).toBe(0);
+    },
+  );
+
+  it.each(['worktree', 'remote', 'rewrite'] as const)(
+    'rejects an unauthorized %s supplied by a valid include',
+    async (kind) => {
+      const contents = {
+        worktree: `[core]\n worktree = ${outside}\n`,
+        remote: `[remote "origin"]\n url = ${outside}\n`,
+        rewrite: `[remote "origin"]\n url = alias:repo\n[url "${outside}/"]\n insteadOf = alias:\n`,
+      };
+      appendFileSync(
+        path.join(repo, '.git/config'),
+        '[include]\n path = settings\n',
+      );
+      writeFileSync(path.join(repo, '.git/settings'), contents[kind]);
+      await expect(
+        resolveEffectiveRepository(policy, repo, readConfig),
+      ).rejects.toThrow(/denied/i);
+      expect(reads).toBe(kind === 'worktree' ? 0 : 1);
+    },
+  );
+
+  it('rejects a changed include before authorizing the requested command', async () => {
+    const included = path.join(repo, '.git/settings');
+    const admin = policy.resolve(path.join(repo, '.git')).path;
+    appendFileSync(path.join(admin, 'config'), '[include]\n path = settings\n');
+    writeFileSync(included, '[user]\n name = Before\n');
+    const commands: string[][] = [];
+    await expect(
+      authorizeGitCommand(policy, ['status'], repo, async (args, cwd) => {
+        commands.push(args);
+        const stdout = git(cwd, ...args);
+        if (args.includes('--show-toplevel'))
+          writeFileSync(included, `[remote "origin"]\n url = ${outside}\n`);
+        return { stdout, exitCode: 0 };
+      }),
+    ).rejects.toThrow('configuration changed');
+    expect(commands.at(-1)).toContain('--show-toplevel');
+  });
+
+  it('rejects out-of-root includes before config Git is invoked', async () => {
     writeFileSync(
       path.join(repo, '.git/config'),
       `[include]\n path = ${outside}/sentinel\n`,

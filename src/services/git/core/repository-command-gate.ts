@@ -76,10 +76,14 @@ export async function authorizeGitCommand(
     args[6] === '/dev/null';
   const filesystemDiff = noIndex && (bodyDiff || statDiff || combinedDiff);
   if (noIndex && (!filesystemDiff || args.at(-1)!.startsWith('-'))) deny();
-  const readConfig: EffectiveConfigReader = (directory) =>
-    introspect(['config', '--null', '--list', '--includes'], directory);
   const isCreation = command === 'init' || command === 'clone';
   const local = discoverRepository(policy, cwd, true);
+  const inspect: RepositoryIntrospection = (commandArgs, directory) => {
+    local?.assertConfigCurrent();
+    return introspect(commandArgs, directory);
+  };
+  const readConfig: EffectiveConfigReader = (directory) =>
+    inspect(['config', '--null', '--list', '--includes'], directory);
   let config: ReadonlyMap<string, readonly string[]>;
   let topLevel: string | undefined;
   if (local) {
@@ -90,7 +94,7 @@ export async function authorizeGitCommand(
     // namespace. Their config, complete metadata and operand gates stay fresh.
     // Every repository operation keeps both native namespace comparisons.
     if (!filesystemDiff) {
-      const metadata = await introspect(
+      const metadata = await inspect(
         [
           'rev-parse',
           '--path-format=absolute',
@@ -108,7 +112,7 @@ export async function authorizeGitCommand(
       )
         deny();
       if (repo.worktree && config.get('core.bare')?.at(-1) !== 'true') {
-        const top = await introspect(['rev-parse', '--show-toplevel'], cwd);
+        const top = await inspect(['rev-parse', '--show-toplevel'], cwd);
         const value = top.stdout.replace(/\n$/, '');
         if (
           top.exitCode !== 0 ||
@@ -258,6 +262,9 @@ export async function authorizeGitCommand(
   }
   // Revalidate after introspection; trusted mode still assumes no hostile rename.
   policy.resolve(cwd);
-  if (local) discoverRepository(policy, cwd);
+  if (local) {
+    discoverRepository(policy, cwd);
+    local.assertConfigCurrent();
+  }
   return cwd;
 }
