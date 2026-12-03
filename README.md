@@ -242,6 +242,10 @@ regardless of what the client displays. Verbosity controls how much detail is in
 
 ## Development guide
 
+Use the Bun version in `packageManager` to install development dependencies. Use Node.js 22.13 or later on a supported LTS line for `devdocs` and linting. The shipped server supports Node.js 20.
+
+Repomix 1.19.0 expects the tar 7 stream API. Its Bun patch passes the compressed archive to tar 8 as input and preserves repomix’s path stripping and binary-file filter. TypeDoc 0.28.20 has a separate patch for directory traversal with minimatch 11’s partial matching API. Recheck both patches when updating these tools. Depcheck uses the callable CommonJS export from minimatch 3.1.5.
+
 See [`AGENTS.md`](AGENTS.md) for architecture, tool development patterns, and contribution rules.
 
 ## Testing
