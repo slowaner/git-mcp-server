@@ -1,0 +1,19 @@
+diff --git a/dist/node-utils.js b/dist/node-utils.js
+index 96a483d44c9ca066a5128dc40abcffdb8a3aee4b..f6976f49a0c72b62748ea92bde16c2fdbb606cad 100644
+--- a/dist/node-utils.js
++++ b/dist/node-utils.js
+@@ -325,12 +325,8 @@ function glob(pattern, root, options = {}) {
+       if (childPath[childPath.length - 1] === "node_modules" && !shouldIncludeNodeModules) {
+         return false;
+       }
+-      return mini.set.some((row) => mini.matchOne(
+-        childPath,
+-        row,
+-        /* partial */
+-        true
+-      ));
++      // Descend when the underlying pattern can match a child, even for a negated glob.
++      return mini.match(childPath.join("/"), true) !== mini.negate;
+     },
+     matchDirectories: options.includeDirectories,
+     followSymlinks: options.followSymlinks
