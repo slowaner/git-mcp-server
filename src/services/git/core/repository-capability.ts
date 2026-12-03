@@ -4,6 +4,7 @@
  * @module services/git/core/repository-capability
  */
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -49,6 +50,13 @@ export interface RepositoryCapability {
   readonly path: string;
   readonly roots: readonly string[] | undefined;
   readonly existingParent: string;
+}
+
+/** Maximum bytes read from one repository metadata file. */
+export const METADATA_BYTE_LIMIT = 1024 * 1024;
+
+function metadataVersion(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
 type Root = { input: string; canonical: string; dev: number; ino: number };
@@ -210,17 +218,33 @@ export class RepositoryPathPolicy {
   }
 
   /** Read bounded regular UTF-8 metadata, retaining BOM and rejecting byte loss. */
-  readMetadata(input: string, limit = 1024 * 1024): string {
+  readMetadata(input: string, limit = METADATA_BYTE_LIMIT): string {
+    return this.readMetadataFile(input, limit).text;
+  }
+
+  /** Check a previously read version, including the absence of an optional config. */
+  metadataVersionAt(input: string): string | undefined {
+    const stat = lstatSync(this.resolve(input).path, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    return stat && metadataVersion(stat);
+  }
+
+  /** Identity, version and text come from the same no-follow file descriptor. */
+  readMetadataFile(input: string, limit = METADATA_BYTE_LIMIT) {
     const authorized = this.resolve(input);
     const fd = openSync(
       authorized.path,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit)
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n)
         denied('unsupported metadata file');
-      const bytes = Buffer.alloc(limit + 1);
+      if (stat.size > limit) denied('metadata exceeds byte limit');
+      const version = metadataVersion(stat);
+      const bytes = Buffer.alloc(Number(stat.size) + 1);
       // A bounded fd read is required even if the file grows after fstat.
       let count = 0;
       while (count < bytes.length) {
@@ -228,12 +252,22 @@ export class RepositoryPathPolicy {
         if (read === 0) break;
         count += read;
       }
-      if (count > limit) denied('metadata exceeds byte limit');
+      if (
+        count !== Number(stat.size) ||
+        metadataVersion(fstatSync(fd, { bigint: true })) !== version
+      )
+        denied('metadata changed during read');
       try {
-        return new TextDecoder('utf-8', {
+        const text = new TextDecoder('utf-8', {
           fatal: true,
           ignoreBOM: true,
         }).decode(bytes.subarray(0, count));
+        return {
+          text,
+          bytes: count,
+          identity: `${stat.dev}:${stat.ino}`,
+          version,
+        };
       } catch {
         denied('metadata must contain valid UTF-8');
       }

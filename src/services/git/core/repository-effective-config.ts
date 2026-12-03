@@ -84,6 +84,7 @@ export async function resolveEffectiveRepository(
   const local = discoverRepository(policy, input);
   const result = await readConfig(local.path);
   if (result.exitCode !== 0) denied();
+  local.assertConfigCurrent();
   const config = parseEffectiveGitConfig(result.stdout);
   let worktree = local.worktree;
   const effectiveWorktree = config.get('core.worktree')?.at(-1);

@@ -12,6 +12,10 @@ import {
   type RepositoryCapability,
 } from './repository-capability.js';
 
+import { RepositoryConfigReader } from './repository-config.js';
+
+export { metadataConfig } from './repository-config.js';
+
 function deny(reason: string): never {
   throw new McpError(
     JsonRpcErrorCode.Forbidden,
@@ -47,67 +51,17 @@ function metadataPointer(
   return value;
 }
 
-/** Conservative config: one initial BOM is syntax, value BOMs remain literal. */
-export function metadataConfig(
-  raw: string,
-): ReadonlyMap<string, readonly string[]> {
-  const values = new Map<string, string[]>();
-  let section = '';
-  const document = raw.startsWith('\ufeff') ? raw.slice(1) : raw;
-  for (const line of document.split(/\r?\n/)) {
-    const text = line.replace(/^[ \t]+|[ \t]+$/g, '');
-    if (!text || /^[#;]/.test(text)) continue;
-    if (text.startsWith('[')) {
-      const match = text.match(
-        /^\[([A-Za-z0-9.-]+)(?: "([^"\\]*)")?\][ \t]*(?:[#;].*)?$/,
-      );
-      if (!match) deny('unsupported configuration section');
-      const name = match[1]!.toLowerCase();
-      if (name === 'include' || name === 'includeif')
-        deny('configuration includes are unsupported');
-      section = name + (match[2] === undefined ? '' : `.${match[2]}`);
-      continue;
-    }
-    const match = text.match(/^([A-Za-z][A-Za-z0-9-]*)(?:[ \t]*=[ \t]*(.*))?$/);
-    if (!match || !section) deny('unsupported configuration assignment');
-    const key = `${section}.${match[1]!.toLowerCase()}`;
-    // Only fields used as paths/URLs are interpreted here. Other Git config
-    // remains the runtime profile's responsibility (hooks, filters, signing).
-    if (
-      key !== 'core.worktree' &&
-      !key.startsWith('remote.') &&
-      !key.startsWith('url.')
-    )
-      continue;
-    const value = match[2] ?? 'true';
-    // Native Git supports escapes, continuations, comments and interpolation.
-    // Reject these forms instead of disagreeing with Git about an effective URL.
-    if (
-      /[\\"#;]/.test(value) ||
-      value.replace(/^[ \t]+|[ \t]+$/g, '') !== value ||
-      value.includes('\0')
-    )
-      deny('ambiguous path or URL configuration');
-    if (
-      key === 'core.worktree' &&
-      (value.startsWith('~') || value.includes('%('))
-    )
-      deny('unsupported worktree interpolation');
-    values.set(key, [...(values.get(key) ?? []), value]);
-  }
-  return values;
-}
-
 /** All effective repository filesystem locations, with canonical path authority. */
 export interface AuthorizedRepository extends RepositoryCapability {
   readonly gitDirectory: string;
   readonly commonDirectory: string;
   readonly worktree: string | undefined;
   readonly config: ReadonlyMap<string, readonly string[]>;
+  readonly assertConfigCurrent: () => void;
 }
 
 /**
- * Discover without starting Git or following config includes. Ancestor walking
+ * Discover and validate local config includes without starting Git. Ancestor walking
  * stops at the authorized union. Normal, bare and linked repositories work
  * when every administrative backing path stays in that union.
  */
@@ -178,6 +132,7 @@ export function discoverRepository(
   const commonDirectory = statIfPresent(commonFile)
     ? policy.resolve(metadataPointer(policy, commonFile), gitDirectory).path
     : gitDirectory;
+  const reader = new RepositoryConfigReader(policy);
   const config = new Map<string, readonly string[]>();
   for (const filename of [
     ...new Set([
@@ -185,8 +140,7 @@ export function discoverRepository(
       path.join(gitDirectory, 'config.worktree'),
     ]),
   ]) {
-    if (!statIfPresent(filename)) continue;
-    for (const [key, values] of metadataConfig(policy.readMetadata(filename)))
+    for (const [key, values] of reader.readRoot(filename))
       config.set(key, [...(config.get(key) ?? []), ...values]);
   }
   const configuredWorktree = config.get('core.worktree');
@@ -221,7 +175,7 @@ export function discoverRepository(
         entry.isFile() &&
         (entry.name === 'config' || entry.name === 'config.worktree')
       ) {
-        const nested = metadataConfig(policy.readMetadata(filename));
+        const nested = reader.readRoot(filename);
         const nestedWorktree = nested.get('core.worktree')?.at(-1);
         if (nestedWorktree !== undefined)
           policy.resolve(nestedWorktree, resolved);
@@ -261,5 +215,6 @@ export function discoverRepository(
     commonDirectory,
     worktree,
     config,
+    assertConfigCurrent: () => reader.assertCurrent(),
   });
 }

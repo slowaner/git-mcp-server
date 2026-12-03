@@ -239,6 +239,41 @@ describe('production STDIO repository confinement', () => {
     });
   }, 30000);
 
+  it('reads sibling identity includes from a linked worktree and its shared Git directory', async () => {
+    const main = join(first, 'include-main');
+    const linked = join(second, 'include-linked');
+    createRepo(main);
+    git(main, 'config', 'extensions.worktreeConfig', 'true');
+    git(main, 'worktree', 'add', '-q', '--detach', linked);
+    const admin = git(linked, 'rev-parse', '--absolute-git-dir');
+    const identity = join(admin, 'worktree-identity.config');
+    writeFileSync(
+      identity,
+      '[user]\n name = Linked Fixture\n email = linked@example.test\n',
+    );
+    writeFileSync(
+      join(admin, 'config.worktree'),
+      '[include]\n path = worktree-identity.config\n',
+    );
+    writeFileSync(join(linked, 'linked-only.txt'), 'fixture\n');
+    expect(git(linked, 'config', '--get', 'user.name')).toBe('Linked Fixture');
+    await withClient({}, async (client) => {
+      expect(
+        accepted(await request(client, 'git_status', { path: linked }))
+          .untrackedFiles,
+      ).toContain('linked-only.txt');
+      const shared = join(main, '.git');
+      expect(
+        accepted(
+          await request(client, 'git_log', { path: shared, maxCount: 1 }),
+        ).commits,
+      ).toHaveLength(1);
+      // The shared directory inventories the other worktree's config too.
+      writeFileSync(identity, '[include]\n path = missing\n');
+      denied(await request(client, 'git_log', { path: shared, maxCount: 1 }));
+    });
+  }, 30000);
+
   it('rejects symlink repositories and new leaves through either root before outside writes', async () => {
     for (const [index, root] of [first, second].entries()) {
       symlinkSync(outsideRepo, join(root, 'repo-link'));
