@@ -15,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { config } from '@/config/index.js';
 import os from 'node:os';
 import path from 'node:path';
 import { RepositoryPathPolicy } from '@/services/git/core/repository-capability.js';
@@ -34,6 +35,7 @@ describe('effective repository configuration', () => {
   let outside: string;
   let policy: RepositoryPathPolicy;
   let reads: number;
+  let savedMaxVisits: number;
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync('git', args, {
       cwd,
@@ -51,6 +53,7 @@ describe('effective repository configuration', () => {
     };
   };
   beforeEach(() => {
+    savedMaxVisits = config.git.maxConfigVisits;
     dir = mkdtempSync(path.join(os.tmpdir(), 'effective-config-'));
     root = path.join(dir, 'root');
     home = path.join(dir, 'home');
@@ -63,7 +66,10 @@ describe('effective repository configuration', () => {
     policy = new RepositoryPathPolicy([root]);
     reads = 0;
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    config.git.maxConfigVisits = savedMaxVisits;
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   it('parses complete framing, duplicate precedence and case-sensitive subsections', () => {
     const config = parseEffectiveGitConfig(
@@ -160,10 +166,53 @@ describe('effective repository configuration', () => {
     expect(effective.worktree).toBe(policy.resolve(repo).path);
   });
 
-  it.each(['direct', 'indirect', 'depth', 'visits', 'bytes'] as const)(
+  it('counts repeated includes up to the configured visit limit', async () => {
+    const admin = path.join(repo, '.git');
+    appendFileSync(
+      path.join(admin, 'config'),
+      '[include]\n' + ' path = empty\n'.repeat(256),
+    );
+    writeFileSync(path.join(admin, 'empty'), '');
+    config.git.maxConfigVisits = 256;
+    await expect(
+      resolveEffectiveRepository(policy, repo, readConfig),
+    ).rejects.toThrow('configuration file visit limit exceeded');
+    expect(reads).toBe(0);
+    config.git.maxConfigVisits = 257;
+    await resolveEffectiveRepository(policy, repo, readConfig);
+    expect(reads).toBe(1);
+  });
+
+  it('rejects an include with a single visit available', async () => {
+    config.git.maxConfigVisits = 1;
+    const admin = path.join(repo, '.git');
+    appendFileSync(path.join(admin, 'config'), '[include]\n path = empty\n');
+    writeFileSync(path.join(admin, 'empty'), '');
+    await expect(
+      resolveEffectiveRepository(policy, repo, readConfig),
+    ).rejects.toThrow('configuration file visit limit exceeded');
+    expect(reads).toBe(0);
+  });
+
+  it('counts existing roots once and starts fresh on each discovery', async () => {
+    config.git.maxConfigVisits = 1;
+    await resolveEffectiveRepository(policy, repo, readConfig);
+    writeFileSync(path.join(repo, '.git/config.worktree'), '');
+    await expect(
+      resolveEffectiveRepository(policy, repo, readConfig),
+    ).rejects.toThrow('configuration file visit limit exceeded');
+    expect(reads).toBe(1);
+    config.git.maxConfigVisits = 2;
+    await resolveEffectiveRepository(policy, repo, readConfig);
+    await resolveEffectiveRepository(policy, repo, readConfig);
+    expect(reads).toBe(3);
+  });
+
+  it.each(['direct', 'indirect', 'depth', 'bytes'] as const)(
     'rejects the %s graph before native config reads',
     async (kind) => {
       const admin = path.join(repo, '.git');
+      config.git.maxConfigVisits = 1024;
       const include = (name: string) => `[include]\n path = ${name}\n`;
       let expected: string;
       switch (kind) {
@@ -183,14 +232,6 @@ describe('effective repository configuration', () => {
             writeFileSync(path.join(admin, String(i)), include(String(i + 1)));
           writeFileSync(path.join(admin, '9'), '');
           expected = 'depth limit';
-          break;
-        case 'visits':
-          appendFileSync(
-            path.join(admin, 'config'),
-            include('empty').repeat(256),
-          );
-          writeFileSync(path.join(admin, 'empty'), '');
-          expected = 'visit limit';
           break;
         case 'bytes':
           appendFileSync(

@@ -12,6 +12,7 @@ describe('native Git execution configuration', () => {
     'GIT_TRUSTED_HOME',
     'GIT_TRUSTED_PATH',
     'GIT_MAX_COMMAND_TIMEOUT_MS',
+    'GIT_MAX_CONFIG_VISITS',
     'GIT_MAX_BUFFER_SIZE_MB',
     'GIT_MAX_OUTPUT_BYTES',
     'GIT_MAX_STDOUT_BYTES',
@@ -27,11 +28,32 @@ describe('native Git execution configuration', () => {
   });
   it('defaults to native Git with the legacy aggregate output fallback', () => {
     const git = parseConfig().git;
+    expect(git.maxConfigVisits).toBe(256);
     expect(git.binaryPath).toBe('/usr/bin/git');
     expect(git.maxCommandTimeoutMs).toBe(60000);
     expect(git.maxOutputBytes).toBe(10 * 1024 * 1024);
     expect(git.maxStdoutBytes).toBe(git.maxOutputBytes);
     expect(git.maxStderrBytes).toBe(git.maxOutputBytes);
+  });
+  it.each([1, 257, Number.MAX_SAFE_INTEGER])(
+    'accepts %s config visits',
+    (limit) => {
+      process.env.GIT_MAX_CONFIG_VISITS = String(limit);
+      expect(parseConfig().git.maxConfigVisits).toBe(limit);
+    },
+  );
+  it.each([
+    '',
+    ' ',
+    '0',
+    '-1',
+    '1.5',
+    'abc',
+    '9007199254740992',
+    '9007199254740990.5',
+  ])('rejects invalid config visit limit %j', (value) => {
+    process.env.GIT_MAX_CONFIG_VISITS = value;
+    expect(() => parseConfig()).toThrow();
   });
   it('resolves independently configured byte caps', () => {
     Object.assign(process.env, {
