@@ -41,8 +41,10 @@ UTF-8 metadata. Relative paths start in the containing config's directory at
 every level. This also applies to dormant linked-worktree configs found while
 scanning the shared Git directory. Missing includes fail discovery.
 
-Each discovery permits eight nested include edges, 256 config file visits and
-4 MiB of config bytes in total, with the existing 1 MiB cap per file. The
+Each discovery permits eight nested include edges and 4 MiB of config bytes in
+total, with a 1 MiB cap per file. `GIT_MAX_CONFIG_VISITS` limits config file
+visits per discovery (default 256; integer from 1 to 9007199254740991).
+Each existing root config costs one visit. An absent optional root costs none. The
 selected root configs are reused during inventory. Repeated includes count on
 each visit and take effect at their position in the file. A device/inode pair
 already on the active chain is a cycle. Local conditional includes, quoting,

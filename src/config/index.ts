@@ -349,6 +349,18 @@ const ConfigSchema = z.object({
           )
           .optional(),
       ),
+      maxConfigVisits: z
+        .union([
+          z
+            .string()
+            .trim()
+            .regex(/^[0-9]+$/),
+          z.number(),
+        ])
+        .transform(Number)
+        .pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
+        .default(256)
+        .describe('Maximum config file visits per repository discovery.'),
       maxCommandTimeoutMs: z.coerce
         .number()
         .int()
@@ -499,6 +511,7 @@ const parseConfig = () => {
       binaryPath: env.GIT_BINARY_PATH,
       trustedHome: env.GIT_TRUSTED_HOME,
       trustedPath: env.GIT_TRUSTED_PATH,
+      maxConfigVisits: env.GIT_MAX_CONFIG_VISITS,
       maxCommandTimeoutMs: env.GIT_MAX_COMMAND_TIMEOUT_MS,
       maxBufferSizeMb: env.GIT_MAX_BUFFER_SIZE_MB,
       maxOutputBytes: env.GIT_MAX_OUTPUT_BYTES,

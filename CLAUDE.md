@@ -500,7 +500,7 @@ All configuration validated via Zod in `src/config/index.ts`. Derives `serviceNa
 | **Transport** | `MCP_TRANSPORT_TYPE` (`stdio`/`http`), `MCP_HTTP_PORT`, `MCP_HTTP_HOST`, `MCP_HTTP_PATH`                                                                                                                                                                   |
 | **Auth**      | `MCP_AUTH_MODE` (`none`/`jwt`), `MCP_AUTH_SECRET_KEY`, `MCP_AUTH_ISSUER`, `MCP_AUTH_AUDIENCE`, `MCP_REPOSITORY_GRANTS`                                                                                                                                     |
 | **Storage**   | `STORAGE_PROVIDER_TYPE` (`in-memory`/`filesystem`), `STORAGE_FILESYSTEM_PATH`                                                                                                                                                                              |
-| **Git**       | `GIT_PROVIDER` (`auto`/`cli`/`isomorphic`), `GIT_SIGN_COMMITS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`, `GIT_BASE_DIR`, `GIT_MAX_COMMAND_TIMEOUT_MS`, `GIT_MAX_BUFFER_SIZE_MB`, `GIT_WRAPUP_INSTRUCTIONS_PATH` |
+| **Git**       | `GIT_PROVIDER` (`auto`/`cli`/`isomorphic`), `GIT_SIGN_COMMITS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`, `GIT_BASE_DIR`, `GIT_MAX_COMMAND_TIMEOUT_MS`, `GIT_MAX_BUFFER_SIZE_MB`, `GIT_MAX_CONFIG_VISITS`, `GIT_WRAPUP_INSTRUCTIONS_PATH` |
 | **Telemetry** | `OTEL_ENABLED`, `OTEL_SERVICE_NAME`, `OTEL_SERVICE_VERSION`                                                                                                                                                                                                |
 
 ---

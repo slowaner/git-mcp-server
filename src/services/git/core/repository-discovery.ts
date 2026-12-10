@@ -6,6 +6,7 @@
 import { lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { config as appConfig } from '@/config/index.js';
 import { JsonRpcErrorCode, McpError } from '@/types-global/errors.js';
 import {
   RepositoryPathPolicy,
@@ -132,7 +133,10 @@ export function discoverRepository(
   const commonDirectory = statIfPresent(commonFile)
     ? policy.resolve(metadataPointer(policy, commonFile), gitDirectory).path
     : gitDirectory;
-  const reader = new RepositoryConfigReader(policy);
+  const reader = new RepositoryConfigReader(
+    policy,
+    appConfig.git.maxConfigVisits,
+  );
   const config = new Map<string, readonly string[]>();
   for (const filename of [
     ...new Set([

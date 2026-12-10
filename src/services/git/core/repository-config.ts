@@ -10,7 +10,6 @@ import {
 } from './repository-capability.js';
 
 const MAX_INCLUDE_DEPTH = 8;
-const MAX_CONFIG_VISITS = 256;
 const MAX_CONFIG_BYTES = 4 * METADATA_BYTE_LIMIT;
 
 function deny(reason: string): never {
@@ -116,7 +115,10 @@ export class RepositoryConfigReader {
   private readonly versions = new Map<string, string | undefined>();
   private readonly roots = new Map<string, ConfigValues>();
 
-  constructor(private readonly policy: RepositoryPathPolicy) {}
+  constructor(
+    private readonly policy: RepositoryPathPolicy,
+    private readonly maxConfigVisits: number,
+  ) {}
 
   /** An optional root may be absent. Every target it includes must be readable. */
   readRoot(filename: string): ConfigValues {
@@ -137,7 +139,7 @@ export class RepositoryConfigReader {
   ): void {
     if (active.size > MAX_INCLUDE_DEPTH)
       deny('configuration include depth limit exceeded');
-    if (++this.visits > MAX_CONFIG_VISITS)
+    if (++this.visits > this.maxConfigVisits)
       deny('configuration file visit limit exceeded');
     let file;
     try {
